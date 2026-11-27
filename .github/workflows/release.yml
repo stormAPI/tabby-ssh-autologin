@@ -59,17 +59,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "Release 已存在，覆盖资产"
-            gh release upload "$GITHUB_REF_NAME" \
-              ./tabby-ssh-autologin-*.tgz \
-              ./tabby-ssh-autologin-manual.zip \
-              --clobber
+          TAG="$GITHUB_REF_NAME"
+          echo "tag=$TAG repo=$GITHUB_REPOSITORY"
+          gh --version || true
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release 已存在，替换同名资产"
+            for f in ./*.tgz ./*-manual.zip; do
+              gh release delete-asset "$TAG" "$(basename "$f")" -y || true
+            done
+            gh release upload "$TAG" ./*.tgz ./*-manual.zip
           else
-            gh release create "$GITHUB_REF_NAME" \
-              --title "$GITHUB_REF_NAME" \
+            echo "创建新 Release"
+            gh release create "$TAG" \
+              --title "$TAG" \
               --generate-notes \
               --verify-tag \
-              ./tabby-ssh-autologin-*.tgz \
-              ./tabby-ssh-autologin-manual.zip
+              ./*.tgz \
+              ./*-manual.zip
           fi
