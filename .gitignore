@@ -9,6 +9,10 @@ node_modules/
 *.log
 *.tmp
 
+# 本地打包产物
+.release/
+*.tgz
+
 # 编辑器 / 系统
 .vscode/
 .idea/
