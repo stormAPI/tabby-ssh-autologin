@@ -1,0 +1,67 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Compile
+        run: npm run build
+
+      # ---- 以下仅在推送 v* 标签时执行 ----
+
+      - name: Check tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::标签是 v$TAG_VERSION，但 package.json 里是 $PKG_VERSION，请先改版本再打标签"
+            exit 1
+          fi
+          echo "版本一致：$PKG_VERSION"
+
+      - name: Package
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          npm pack
+          # 再做一个可直接解压到 plugins/node_modules 的目录包
+          mkdir -p .release/tabby-ssh-autologin
+          tar -xzf tabby-ssh-autologin-*.tgz -C .release/tabby-ssh-autologin --strip-components=1
+          cd .release
+          zip -qr ../tabby-ssh-autologin-manual.zip tabby-ssh-autologin
+          cd ..
+          ls -lh ./*.tgz ./*-manual.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag \
+            ./tabby-ssh-autologin-*.tgz \
+            ./tabby-ssh-autologin-manual.zip
