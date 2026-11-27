@@ -59,9 +59,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes \
-            --verify-tag \
-            ./tabby-ssh-autologin-*.tgz \
-            ./tabby-ssh-autologin-manual.zip
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release 已存在，覆盖资产"
+            gh release upload "$GITHUB_REF_NAME" \
+              ./tabby-ssh-autologin-*.tgz \
+              ./tabby-ssh-autologin-manual.zip \
+              --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes \
+              --verify-tag \
+              ./tabby-ssh-autologin-*.tgz \
+              ./tabby-ssh-autologin-manual.zip
+          fi
