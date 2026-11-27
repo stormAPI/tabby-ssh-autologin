@@ -1,0 +1,26 @@
+{
+  "name": "tabby-ssh-autologin",
+  "version": "1.0.1",
+  "description": "SSH 默认密码：按 IP/端口保存默认密码，先尝试免密登录，失败后再用默认密码，最后才提示输入",
+  "keywords": [
+    "tabby-plugin",
+    "ssh",
+    "password",
+    "autologin"
+  ],
+  "main": "dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "author": "gfsto",
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@angular/common": "^15.2.10",
+    "@angular/core": "^15.2.10",
+    "@types/node": "^20.11.0",
+    "typescript": "^5.4.5"
+  }
+}

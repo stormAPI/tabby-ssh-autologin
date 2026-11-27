@@ -1,0 +1,8 @@
+# 统一用 LF 存库，避免 Windows 上提交出 CRLF 差异
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
