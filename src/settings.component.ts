@@ -13,7 +13,8 @@ import { PasswordEntry, passwordStore } from './store'
   <h3 class="sa-title">SSH 默认密码</h3>
   <p class="sa-desc">
     按主机（IP）或「主机:端口」保存默认密码。连接时 Tabby 会先尝试私钥 / SSH Agent
-    免密登录，失败后才使用这里的默认密码，仍然失败才会弹出密码输入框。
+    免密登录，失败后才使用这里的默认密码，仍然失败才会弹出密码输入框。<br>
+    还可以给主机配置「连接成功后自动执行的命令」——用密钥登录的主机同样适用，密码留空即可。
   </p>
 
   <div class="sa-status" [class.sa-status-bad]="!hook.ok">
@@ -41,6 +42,11 @@ import { PasswordEntry, passwordStore } from './store'
         <input type="password" [value]="draft.password" (input)="onPassword($event)" [placeholder]="editingId ? '留空=保持原密码' : '登录密码'">
       </label>
       <label class="sa-field sa-field-wide">
+        <span>连接成功后执行命令</span>
+        <textarea rows="3" [value]="draft.postConnect" (input)="onPostConnect($event)"
+          placeholder="可选。多行则逐行执行，支持 %h=主机 %r=用户名 %p=端口，例如：cd /opt/app"></textarea>
+      </label>
+      <label class="sa-field sa-field-wide">
         <span>备注</span>
         <input [value]="draft.note" (input)="onNote($event)" placeholder="可选，例如：内网测试机">
       </label>
@@ -55,7 +61,7 @@ import { PasswordEntry, passwordStore } from './store'
 
   <div class="sa-card">
     <div class="sa-card-title">已保存 {{ entries.length }} 条</div>
-    <div class="sa-empty" *ngIf="!entries.length">还没有记录。在上面填一个 IP 和它的默认密码即可。</div>
+    <div class="sa-empty" *ngIf="!entries.length">还没有记录。填一个 IP 和默认密码（或连接后命令）即可。</div>
     <table class="sa-table" *ngIf="entries.length">
       <thead>
         <tr>
@@ -63,6 +69,7 @@ import { PasswordEntry, passwordStore } from './store'
           <th>端口</th>
           <th>用户名</th>
           <th>密码</th>
+          <th>登录命令</th>
           <th>命中</th>
           <th>状态</th>
           <th>操作</th>
@@ -78,8 +85,12 @@ import { PasswordEntry, passwordStore } from './store'
           <td class="sa-mono">{{ e.user ? e.user : '全部' }}</td>
           <td class="sa-mono sa-pw">
             <span *ngIf="!reveal[e.id]">••••••••</span>
-            <span *ngIf="reveal[e.id]">{{ e.password || '（无法解密）' }}</span>
+            <span *ngIf="reveal[e.id]">{{ e.password || '（未设置）' }}</span>
             <button class="sa-link" (click)="toggleReveal(e)">{{ reveal[e.id] ? '隐藏' : '显示' }}</button>
+          </td>
+          <td class="sa-cmd">
+            <span *ngIf="e.postConnect" [title]="e.postConnect">已配置</span>
+            <span *ngIf="!e.postConnect" class="sa-dim">—</span>
           </td>
           <td class="sa-dim">
             <span *ngIf="e.hitCount">{{ e.hitCount }} 次</span>
@@ -100,6 +111,8 @@ import { PasswordEntry, passwordStore } from './store'
   <div class="sa-tip">
     <b>匹配优先级</b>：用户名+端口 &gt; 端口 &gt; 用户名 &gt; 仅主机。同一主机有多条时取最精确的一条；
     写了用户名/端口的记录不会串用到别的账号或端口上。<br>
+    <b>连接后命令</b>：shell 就绪约 0.6 秒后发送，每个终端标签执行一次；多行会逐行执行，
+    支持 <code>%h</code> 主机、<code>%r</code> 用户名、<code>%p</code> 端口。<br>
     <b>使用前提</b>：profile 的认证方式请保持「Automatic」，这样才会先试密钥、再试默认密码。<br>
     <b>存储</b>：密码经 AES-256-GCM 加密后保存在 <code>{{ storeFile }}</code>，
     密钥与本机（计算机名 + 系统用户名）绑定，换机或改用户名后需重新录入。<br>
@@ -126,10 +139,11 @@ import { PasswordEntry, passwordStore } from './store'
 .sa-field-wide { flex: 1 1 100%; }
 .sa-field > span { font-size: 12px; opacity: .7; }
 .sa-req { color: #ef4444; font-weight: 400; }
-input { background: rgba(128, 128, 128, .12); border: 1px solid rgba(128, 128, 128, .3);
+input, textarea { background: rgba(128, 128, 128, .12); border: 1px solid rgba(128, 128, 128, .3);
   border-radius: 5px; padding: 6px 9px; color: inherit; font-size: 13px; outline: none; width: 100%; box-sizing: border-box; }
-input::placeholder { color: inherit; opacity: .35; }
-input:focus { border-color: #4c8bf5; }
+textarea { resize: vertical; min-height: 62px; font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace; line-height: 1.5; }
+input::placeholder, textarea::placeholder { color: inherit; opacity: .35; }
+input:focus, textarea:focus { border-color: #4c8bf5; }
 .sa-actions { margin-top: 12px; display: flex; align-items: center; gap: 8px; }
 .sa-btn { background: rgba(128, 128, 128, .18); color: inherit; border: 1px solid rgba(128, 128, 128, .3);
   border-radius: 5px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
@@ -145,6 +159,7 @@ input:focus { border-color: #4c8bf5; }
 .sa-table td { padding: 8px; border-bottom: 1px solid rgba(128, 128, 128, .14); vertical-align: top; }
 .sa-mono { font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace; }
 .sa-pw { white-space: nowrap; }
+.sa-cmd { white-space: nowrap; color: #10b981; }
 .sa-dim { opacity: .6; white-space: nowrap; }
 .sa-note { font-family: inherit; font-size: 11px; opacity: .55; margin-top: 2px; white-space: normal; }
 .sa-off td { opacity: .45; }
@@ -173,6 +188,7 @@ export class SshAutoLoginSettingsComponent implements OnInit {
         portText: '',
         user: '',
         password: '',
+        postConnect: '',
         note: '',
     }
 
@@ -189,13 +205,14 @@ export class SshAutoLoginSettingsComponent implements OnInit {
         if (this.editingId) {
             return true
         }
-        return !!this.draft.password
+        return !!(this.draft.password || this.draft.postConnect.trim())
     }
 
     onHost (e: Event): void { this.draft.host = (e.target as HTMLInputElement).value }
     onPort (e: Event): void { this.draft.portText = (e.target as HTMLInputElement).value }
     onUser (e: Event): void { this.draft.user = (e.target as HTMLInputElement).value }
     onPassword (e: Event): void { this.draft.password = (e.target as HTMLInputElement).value }
+    onPostConnect (e: Event): void { this.draft.postConnect = (e.target as HTMLTextAreaElement).value }
     onNote (e: Event): void { this.draft.note = (e.target as HTMLInputElement).value }
 
     toggleReveal (entry: PasswordEntry): void {
@@ -216,6 +233,7 @@ export class SshAutoLoginSettingsComponent implements OnInit {
             portText: entry.port ? String(entry.port) : '',
             user: entry.user ?? '',
             password: '',
+            postConnect: entry.postConnect ?? '',
             note: entry.note ?? '',
         }
     }
@@ -254,8 +272,9 @@ export class SshAutoLoginSettingsComponent implements OnInit {
                 password = existing.password
             }
         }
-        if (!password) {
-            this.formError = '请填写默认密码'
+        const postConnect = this.draft.postConnect.trim()
+        if (!password && !postConnect) {
+            this.formError = '默认密码和连接后命令至少填一项'
             return
         }
 
@@ -265,6 +284,7 @@ export class SshAutoLoginSettingsComponent implements OnInit {
             port,
             user: this.draft.user,
             password,
+            postConnect: this.draft.postConnect,
             note: this.draft.note,
             enabled: this.editingId ? (passwordStore.find(this.editingId)?.enabled ?? true) : true,
         })
@@ -278,7 +298,7 @@ export class SshAutoLoginSettingsComponent implements OnInit {
     remove (entry: PasswordEntry): void {
         const label = `${entry.host}${entry.port ? ':' + entry.port : ''}${entry.user ? ' (' + entry.user + ')' : ''}`
         // eslint-disable-next-line no-alert
-        if (!window.confirm(`删除「${label}」的默认密码？`)) {
+        if (!window.confirm(`删除「${label}」的配置（默认密码 / 连接后命令）？`)) {
             return
         }
         passwordStore.remove(entry.id)
@@ -289,7 +309,7 @@ export class SshAutoLoginSettingsComponent implements OnInit {
     }
 
     private resetDraft (): void {
-        this.draft = { host: '', portText: '', user: '', password: '', note: '' }
+        this.draft = { host: '', portText: '', user: '', password: '', postConnect: '', note: '' }
     }
 
     private refresh (): void {

@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getHookStatus = getHookStatus;
 exports.installPasswordHook = installPasswordHook;
+exports.expandCommandVars = expandCommandVars;
 const path = __importStar(require("path"));
 const log_1 = require("./log");
 const store_1 = require("./store");
@@ -42,6 +43,10 @@ const PATCH_MARK = '__tabbySshAutologinPatched';
 const EMIT_PATCH = '__tabbySshAutologinEmitPatched';
 const POPULATE_PATCH = '__tabbySshAutologinPopulatePatched';
 const TAB_PATCH = '__tabbySshAutologinTabPatched';
+const INIT_PATCH = '__tabbySshAutologinInitPatched';
+const POST_RAN = '__tabbySshAutologinPostRan';
+/** 等 MOTD / 登录横幅输出完再发命令，避免被吞 */
+const POST_CONNECT_DELAY = 600;
 let cachedStatus = null;
 let sessionPatched = false;
 let retryCount = 0;
@@ -121,34 +126,104 @@ function installOnce() {
     cachedStatus = {
         ok: true,
         message: tabPatched
-            ? '默认密码已接管（loadPassword + 键盘交互静默应答）'
-            : '默认密码已接管（loadPassword；键盘交互需连接时再挂接）',
+            ? '已接管：默认密码 + 键盘交互静默应答 + 连接后命令'
+            : '已接管：默认密码（键盘交互与连接后命令需连接时再挂接）',
     };
     (0, log_1.log)('hook: tab component patched', tabPatched);
     return cachedStatus;
 }
 /**
- * 在 SSHTabComponent.setupOneSession 返回会话时挂上会话原型。
- * 这个位置早于 session.connect()，所以首次连接就能生效。
+ * 在 SSHTabComponent 上挂两个位置：
+ *  - setupOneSession：拿到认证层 SSHSession，patch 键盘交互
+ *  - initializeSessionMaybeMultiplex：shell 通道就绪后执行配置的命令
  */
 function patchTabComponent(mod) {
     const TabComponent = mod?.SSHTabComponent;
     const proto = TabComponent?.prototype;
-    if (!proto || typeof proto.setupOneSession !== 'function') {
-        (0, log_1.log)('hook: SSHTabComponent.setupOneSession not found');
+    if (!proto) {
+        (0, log_1.log)('hook: SSHTabComponent not found');
         return false;
     }
-    if (proto[TAB_PATCH]) {
-        return true;
+    if (typeof proto.setupOneSession === 'function' && !proto[TAB_PATCH]) {
+        const originalSetup = proto.setupOneSession;
+        proto.setupOneSession = async function (...args) {
+            const session = await originalSetup.apply(this, args);
+            patchSessionProto(session);
+            return session;
+        };
+        proto[TAB_PATCH] = true;
     }
-    const originalSetup = proto.setupOneSession;
-    proto.setupOneSession = async function (...args) {
-        const session = await originalSetup.apply(this, args);
-        patchSessionProto(session);
-        return session;
-    };
-    proto[TAB_PATCH] = true;
-    return true;
+    if (typeof proto.initializeSessionMaybeMultiplex === 'function' && !proto[INIT_PATCH]) {
+        const originalInit = proto.initializeSessionMaybeMultiplex;
+        proto.initializeSessionMaybeMultiplex = async function (...args) {
+            const result = await originalInit.apply(this, args);
+            try {
+                schedulePostConnect(this);
+            }
+            catch (e) {
+                (0, log_1.log)('post-connect: schedule failed', String(e));
+            }
+            return result;
+        };
+        proto[INIT_PATCH] = true;
+    }
+    return !!proto[TAB_PATCH] || !!proto[INIT_PATCH];
+}
+/**
+ * 连接建立后按主机匹配并发下配置的命令。
+ * 每个 shell 会话（每个终端标签）只执行一次。
+ */
+function schedulePostConnect(tab) {
+    const session = tab?.session;
+    const profile = tab?.profile;
+    const host = String(profile?.options?.host ?? '').trim();
+    if (!session || !host || typeof session.write !== 'function') {
+        return;
+    }
+    if (session[POST_RAN]) {
+        return;
+    }
+    session[POST_RAN] = true;
+    const port = Number(profile?.options?.port) > 0 ? Number(profile.options.port) : 22;
+    const user = String(tab?.sshSession?.authUsername ?? profile?.options?.user ?? '');
+    const entry = store_1.passwordStore.lookupCommands(host, port, user);
+    const payload = expandCommandVars(entry?.postConnect ?? '', host, port, user);
+    if (!entry || !payload) {
+        return;
+    }
+    setTimeout(() => {
+        try {
+            if (!session.open) {
+                (0, log_1.log)('post-connect: session closed before sending', { host, port });
+                return;
+            }
+            session.write(Buffer.from(`${payload}\n`, 'utf8'));
+            (0, log_1.log)('post-connect: commands sent', {
+                host,
+                port,
+                user,
+                entry: entry.id,
+                bytes: payload.length,
+            });
+        }
+        catch (e) {
+            (0, log_1.log)('post-connect: send failed', { host, port, error: String(e) });
+        }
+    }, POST_CONNECT_DELAY);
+}
+/**
+ * 规整命令文本并把 %h / %r / %p 替换掉。
+ * 多行原样保留（shell 会逐行执行），只去掉末尾空白。
+ */
+function expandCommandVars(raw, host, port, user) {
+    const text = (raw ?? '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '')
+        .replace(/%h/g, host)
+        .replace(/%r/g, user)
+        .replace(/%p/g, String(port))
+        .replace(/[ \t]+$/gm, '');
+    return text.trim() ? text.replace(/\s+$/, '') : '';
 }
 /** 从调用栈里找到正在执行认证的 SSHSession 实例（兜底路径） */
 function ensureSessionPatched() {

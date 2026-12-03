@@ -37,6 +37,7 @@ exports.passwordStore = exports.PasswordStore = void 0;
 exports.defaultStoreFile = defaultStoreFile;
 exports.normHost = normHost;
 exports.pickEntry = pickEntry;
+exports.pickCommandEntry = pickCommandEntry;
 const crypto = __importStar(require("crypto"));
 const fs = __importStar(require("fs"));
 const os = __importStar(require("os"));
@@ -72,10 +73,33 @@ function safeUserName() {
     }
 }
 /**
+ * 给一条记录打分：分值越高越精确。
+ * 返回 null 表示这条记录不适用于当前主机/端口/用户。
+ */
+function scoreEntry(entry, targetHost, targetPort, targetUser) {
+    if (normHost(entry.host) !== targetHost) {
+        return null;
+    }
+    let score = 0;
+    if (entry.port) {
+        if (Number(entry.port) !== targetPort) {
+            return null;
+        }
+        score += 1;
+    }
+    if (entry.user) {
+        if (!targetUser || normUser(entry.user) !== targetUser) {
+            return null;
+        }
+        score += 2;
+    }
+    return score;
+}
+/**
  * 按「用户名+端口 > 端口 > 用户名 > 仅主机」的优先级挑一条记录。
  * 显式写了用户名/端口的条目不会跨用户名/端口误用。
  */
-function pickEntry(entries, host, port, user) {
+function pickBest(entries, host, port, user, usable) {
     const targetHost = normHost(host);
     if (!targetHost) {
         return null;
@@ -85,24 +109,12 @@ function pickEntry(entries, host, port, user) {
     let best = null;
     let bestScore = -1;
     for (const entry of entries) {
-        if (!entry.enabled || !entry.password) {
+        if (!entry.enabled || !usable(entry)) {
             continue;
         }
-        if (normHost(entry.host) !== targetHost) {
+        const score = scoreEntry(entry, targetHost, targetPort, targetUser);
+        if (score === null) {
             continue;
-        }
-        let score = 0;
-        if (entry.port) {
-            if (Number(entry.port) !== targetPort) {
-                continue;
-            }
-            score += 1;
-        }
-        if (entry.user) {
-            if (!targetUser || normUser(entry.user) !== targetUser) {
-                continue;
-            }
-            score += 2;
         }
         if (score > bestScore || (score === bestScore && best && entry.updatedAt > best.updatedAt)) {
             best = entry;
@@ -110,6 +122,14 @@ function pickEntry(entries, host, port, user) {
         }
     }
     return best;
+}
+/** 取默认密码：只认真正带密码的条目 */
+function pickEntry(entries, host, port, user) {
+    return pickBest(entries, host, port, user, e => !!e.password);
+}
+/** 取连接后命令：密码可以为空（密钥登录的主机也能只配命令） */
+function pickCommandEntry(entries, host, port, user) {
+    return pickBest(entries, host, port, user, e => !!(e.postConnect ?? '').trim());
 }
 class PasswordStore {
     constructor(file = defaultStoreFile()) {
@@ -135,6 +155,10 @@ class PasswordStore {
     }
     lookup(host, port, user) {
         return pickEntry(this.entries, host, port, user);
+    }
+    /** 连接成功后要执行的命令，独立于默认密码查找 */
+    lookupCommands(host, port, user) {
+        return pickCommandEntry(this.entries, host, port, user);
     }
     find(id) {
         return this.entries.find(e => e.id === id) ?? null;
@@ -163,7 +187,12 @@ class PasswordStore {
             entry.host = host;
             entry.port = port;
             entry.user = user;
-            entry.password = data.password;
+            if (data.password !== undefined) {
+                entry.password = data.password;
+            }
+            if (data.postConnect !== undefined) {
+                entry.postConnect = data.postConnect;
+            }
             entry.note = (data.note ?? '').trim();
             entry.enabled = data.enabled ?? true;
             entry.updatedAt = Date.now();
@@ -175,7 +204,8 @@ class PasswordStore {
                 host,
                 port,
                 user,
-                password: data.password,
+                password: data.password ?? '',
+                postConnect: data.postConnect ?? '',
                 note: (data.note ?? '').trim(),
                 enabled: data.enabled ?? true,
                 updatedAt: Date.now(),
@@ -246,6 +276,7 @@ class PasswordStore {
             port: row?.port ? Number(row.port) : null,
             user: row?.user ? String(row.user) : null,
             password,
+            postConnect: String(row?.postConnect ?? ''),
             note: String(row?.note ?? ''),
             enabled: row?.enabled !== false,
             updatedAt: Number(row?.updatedAt ?? 0),
@@ -274,6 +305,7 @@ class PasswordStore {
                     host: e.host,
                     port: e.port,
                     user: e.user,
+                    postConnect: e.postConnect || undefined,
                     note: e.note,
                     enabled: e.enabled,
                     updatedAt: e.updatedAt,

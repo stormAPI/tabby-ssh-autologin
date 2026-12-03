@@ -28,6 +28,8 @@ export interface PasswordEntry {
     port: number | null
     user: string | null
     password: string
+    /** 连接成功后自动发送的命令（多行用 \n 分隔，可含 %h/%r/%p 变量） */
+    postConnect: string
     note: string
     enabled: boolean
     updatedAt: number
@@ -77,10 +79,41 @@ function safeUserName (): string {
 }
 
 /**
+ * 给一条记录打分：分值越高越精确。
+ * 返回 null 表示这条记录不适用于当前主机/端口/用户。
+ */
+function scoreEntry (entry: PasswordEntry, targetHost: string, targetPort: number, targetUser: string): number | null {
+    if (normHost(entry.host) !== targetHost) {
+        return null
+    }
+
+    let score = 0
+    if (entry.port) {
+        if (Number(entry.port) !== targetPort) {
+            return null
+        }
+        score += 1
+    }
+    if (entry.user) {
+        if (!targetUser || normUser(entry.user) !== targetUser) {
+            return null
+        }
+        score += 2
+    }
+    return score
+}
+
+/**
  * 按「用户名+端口 > 端口 > 用户名 > 仅主机」的优先级挑一条记录。
  * 显式写了用户名/端口的条目不会跨用户名/端口误用。
  */
-export function pickEntry (entries: PasswordEntry[], host: string, port?: number | null, user?: string | null): PasswordEntry | null {
+function pickBest (
+    entries: PasswordEntry[],
+    host: string,
+    port: number | null | undefined,
+    user: string | null | undefined,
+    usable: (entry: PasswordEntry) => boolean,
+): PasswordEntry | null {
     const targetHost = normHost(host)
     if (!targetHost) {
         return null
@@ -92,27 +125,13 @@ export function pickEntry (entries: PasswordEntry[], host: string, port?: number
     let bestScore = -1
 
     for (const entry of entries) {
-        if (!entry.enabled || !entry.password) {
+        if (!entry.enabled || !usable(entry)) {
             continue
         }
-        if (normHost(entry.host) !== targetHost) {
+        const score = scoreEntry(entry, targetHost, targetPort, targetUser)
+        if (score === null) {
             continue
         }
-
-        let score = 0
-        if (entry.port) {
-            if (Number(entry.port) !== targetPort) {
-                continue
-            }
-            score += 1
-        }
-        if (entry.user) {
-            if (!targetUser || normUser(entry.user) !== targetUser) {
-                continue
-            }
-            score += 2
-        }
-
         if (score > bestScore || (score === bestScore && best && entry.updatedAt > best.updatedAt)) {
             best = entry
             bestScore = score
@@ -120,6 +139,16 @@ export function pickEntry (entries: PasswordEntry[], host: string, port?: number
     }
 
     return best
+}
+
+/** 取默认密码：只认真正带密码的条目 */
+export function pickEntry (entries: PasswordEntry[], host: string, port?: number | null, user?: string | null): PasswordEntry | null {
+    return pickBest(entries, host, port, user, e => !!e.password)
+}
+
+/** 取连接后命令：密码可以为空（密钥登录的主机也能只配命令） */
+export function pickCommandEntry (entries: PasswordEntry[], host: string, port?: number | null, user?: string | null): PasswordEntry | null {
+    return pickBest(entries, host, port, user, e => !!(e.postConnect ?? '').trim())
 }
 
 export class PasswordStore {
@@ -151,6 +180,11 @@ export class PasswordStore {
         return pickEntry(this.entries, host, port, user)
     }
 
+    /** 连接成功后要执行的命令，独立于默认密码查找 */
+    lookupCommands (host: string, port?: number | null, user?: string | null): PasswordEntry | null {
+        return pickCommandEntry(this.entries, host, port, user)
+    }
+
     find (id: string): PasswordEntry | null {
         return this.entries.find(e => e.id === id) ?? null
     }
@@ -171,7 +205,9 @@ export class PasswordStore {
         host: string
         port?: number | null
         user?: string | null
-        password: string
+        /** 不传表示保持原密码（编辑时留空） */
+        password?: string
+        postConnect?: string
         note?: string
         enabled?: boolean
     }): PasswordEntry {
@@ -192,7 +228,12 @@ export class PasswordStore {
             entry.host = host
             entry.port = port
             entry.user = user
-            entry.password = data.password
+            if (data.password !== undefined) {
+                entry.password = data.password
+            }
+            if (data.postConnect !== undefined) {
+                entry.postConnect = data.postConnect
+            }
             entry.note = (data.note ?? '').trim()
             entry.enabled = data.enabled ?? true
             entry.updatedAt = Date.now()
@@ -203,7 +244,8 @@ export class PasswordStore {
                 host,
                 port,
                 user,
-                password: data.password,
+                password: data.password ?? '',
+                postConnect: data.postConnect ?? '',
                 note: (data.note ?? '').trim(),
                 enabled: data.enabled ?? true,
                 updatedAt: Date.now(),
@@ -279,6 +321,7 @@ export class PasswordStore {
             port: row?.port ? Number(row.port) : null,
             user: row?.user ? String(row.user) : null,
             password,
+            postConnect: String(row?.postConnect ?? ''),
             note: String(row?.note ?? ''),
             enabled: row?.enabled !== false,
             updatedAt: Number(row?.updatedAt ?? 0),
@@ -309,6 +352,7 @@ export class PasswordStore {
                     host: e.host,
                     port: e.port,
                     user: e.user,
+                    postConnect: e.postConnect || undefined,
                     note: e.note,
                     enabled: e.enabled,
                     updatedAt: e.updatedAt,

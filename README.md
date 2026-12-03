@@ -4,7 +4,8 @@
 
 1. 先尝试**免密**（私钥 / SSH Agent）；
 2. 免密失败，自动使用该主机配置的**默认密码**；
-3. 默认密码也不行，才弹出密码输入框让你手输。
+3. 默认密码也不行，才弹出密码输入框让你手输；
+4. 连接成功后，还可以自动执行该主机配置的**登录命令**（可选）。
 
 一个 IP 下可以有多个端口、多个账号，密码按「主机」「主机:端口」「用户名+主机:端口」分级保存，互不串用。
 
@@ -66,12 +67,36 @@ if (method.type === 'keyboard-interactive') {
 | 主机 / IP | 必填，例如 `192.168.1.10` |
 | 端口 | 留空 = 该主机所有端口；填了就只对那个端口生效 |
 | 用户名 | 留空 = 该主机所有账号；填了就只对那个账号生效 |
-| 默认密码 | 必填 |
+| 默认密码 | 与「连接后命令」至少填一项 |
+| 连接后命令 | 可选，多行则逐行执行；支持 `%h` 主机、`%r` 用户名、`%p` 端口 |
 | 备注 | 可选 |
 
 匹配优先级：`用户名+端口` > `端口` > `用户名` > `仅主机`。
 
 **profile 的认证方式请保持「Automatic」**，否则 Tabby 自己就不会尝试免密/密码的完整序列。
+
+## 连接后执行命令
+
+适合「连上就先 `cd /opt/app` 再看日志」这类固定动作，或者顺手检查磁盘、拉一下代码。
+
+- **时机**：`SSHTabComponent.initializeSessionMaybeMultiplex()` 里 `SSHShellSession.start()`
+  已经完成（`requestPTY` + `requestShell` 都成功、`open = true`），再等 0.6 秒让 MOTD /
+  登录横幅输出完，才把命令写进 shell，避免被吞掉。
+- **每个终端标签执行一次**：新开标签、断线重连都算新会话；同一标签内不会重复。
+- **只发一次整段文本**，多行原样写入，由远端 shell 逐行执行（`cd a\nls` 能正常工作）。
+- 用密钥登录、没有密码的主机也能单独配命令，密码留空即可。
+- 匹配规则与默认密码完全一致，命中的是同一张表的记录。
+
+挂接点和默认密码是两处独立的 patch，互不影响：
+
+```js
+SSHTabComponent.prototype.initializeSessionMaybeMultiplex =
+  async function (...) {
+    const result = await original.apply(this, args)  // 内部已 await session.start()
+    schedulePostConnect(this)                        // 0.6s 后 session.write(...)
+    return result
+  }
+```
 
 ## 存储
 
@@ -89,6 +114,9 @@ if (method.type === 'keyboard-interactive') {
   - `hook: tabby-ssh loaded <path>` —— 成功挂接
   - `hook: require failed` —— 找不到内置 SSH 模块
   - `hook: using default password {host, port, user, entry}` —— 命中默认密码
+  - `post-connect: commands sent {host, port, bytes}` —— 登录命令已发出
+  - `post-connect: session closed before sending` —— 还没等到发送就关掉了标签
+  - `post-connect: send failed` —— 写 shell 失败（一般是通道已断）
 - 设置页顶部有状态条：绿色「默认密码已接管」才说明生效；红色会给出原因。
 
 ## 注意（已知行为）
